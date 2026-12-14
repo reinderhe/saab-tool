@@ -1,0 +1,648 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Saab 9-3 Bus Tool</title>
+<style>
+  :root {
+    --bg: #0b0f0c; --panel: #121914; --line: #1f2a22; --text: #d6e8da;
+    --dim: #7c9283; --sid: #6dff8f; --warn: #ffb547; --bad: #ff6b6b;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { padding: 14px 16px 10px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  h1 { font-size: 17px; margin: 0; letter-spacing: .02em; }
+  h1 span { color: var(--sid); font-family: var(--mono); }
+  .status { margin-left: auto; font: 13px var(--mono); color: var(--dim); }
+  .status.on { color: var(--sid); }
+  main { padding: 12px 16px 40px; max-width: 760px; margin: 0 auto; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--panel);
+    color: var(--text); padding: 10px 14px; border-radius: 10px; cursor: pointer; }
+  button.primary { background: #173b22; border-color: #2c6b3e; color: var(--sid); }
+  button:disabled { opacity: .4; cursor: default; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
+  nav { display: flex; gap: 6px; margin: 12px 0; overflow-x: auto; }
+  nav button { padding: 8px 12px; border-radius: 999px; font-size: 14px; white-space: nowrap; }
+  nav button.active { background: #173b22; color: var(--sid); border-color: #2c6b3e; }
+  section { display: none; } section.active { display: block; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+    padding: 12px 14px; margin: 10px 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+  .gauge { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+  .gauge .k { font-size: 12px; color: var(--dim); text-transform: uppercase; letter-spacing: .06em; }
+  .gauge .v { font: 600 26px var(--mono); color: var(--sid); }
+  .gauge .u { font-size: 12px; color: var(--dim); margin-left: 4px; }
+  .gauge.warn .v { color: var(--warn); }
+  canvas { width: 100%; height: 170px; display: block; }
+  .legend { font-size: 12px; color: var(--dim); display: flex; gap: 14px; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin-right: 5px; }
+  pre, .mono { font: 13px/1.5 var(--mono); white-space: pre-wrap; word-break: break-all; }
+  table { width: 100%; border-collapse: collapse; font: 13px var(--mono); }
+  th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); }
+  th { color: var(--dim); font-weight: 500; }
+  .note { color: var(--dim); font-size: 13px; }
+  .hl { color: var(--sid); }
+  .warnText { color: var(--warn); }
+  .badText { color: var(--bad); }
+  #log { max-height: 160px; overflow: auto; color: var(--dim); }
+  label.chk { display: flex; gap: 8px; align-items: center; font-size: 14px; }
+  input[type=text] { font: 14px var(--mono); background: var(--bg); color: var(--text);
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px; width: 90px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Saab 9-3 <span>BUS TOOL</span></h1>
+  <div class="status" id="status">not connected</div>
+</header>
+
+<main>
+  <div class="row">
+    <button class="primary" id="btnConnect">Connect ELM327</button>
+    <button id="btnSim">Try without car</button>
+    <button id="btnDisconnect" disabled>Disconnect</button>
+  </div>
+  <p class="note" id="hint">Read-only: this page only sends adapter setup commands and standard OBD requests
+    (modes 01, 03, 09). It cannot clear codes, send raw CAN frames or write to any module.</p>
+
+  <nav>
+    <button data-tab="live" class="active">Live</button>
+    <button data-tab="codes">Fault codes</button>
+    <button data-tab="sniff">Sniff P-bus</button>
+    <button data-tab="compare">Compare</button>
+    <button data-tab="about">Help</button>
+  </nav>
+
+  <!-- LIVE -->
+  <section id="tab-live" class="active">
+    <div class="row">
+      <button class="primary" id="btnLive" disabled>Start live data</button>
+      <button id="btnLiveCsv" disabled>Download CSV</button>
+      <button id="btnPedal" disabled>Pedal test</button>
+    </div>
+    <div class="row">
+      <label class="chk"><input type="checkbox" id="fastMode" checked> Fast mode (rpm, speed, pedal, trims – best for idle hunting)</label>
+    </div>
+    <div class="row"><span class="note" id="liveInfo"></span></div>
+    <div class="card" id="pedalCard" style="display:none"><pre id="pedalOut"></pre></div>
+    <div class="grid">
+      <div class="gauge" id="gFoot"><div class="k">foot on pedal</div><span class="v">–</span></div>
+      <div class="gauge" id="gHunts"><div class="k">rev-ups, foot off, stopped</div><span class="v">0</span></div>
+    </div>
+    <div class="grid" id="gauges"></div>
+    <div class="card">
+      <canvas id="chart"></canvas>
+      <div class="legend">
+        <span><i style="background:var(--sid)"></i>rpm</span>
+        <span><i style="background:var(--warn)"></i>short-term trim %</span>
+        <span><i style="background:#6fb7ff"></i>long-term trim %</span>
+        <span><i style="background:#ff6b6b"></i>rev-up, foot off</span>
+      </div>
+    </div>
+    <div class="card"><div class="note">Rev-ups at standstill (rpm +150 within 3 s, speed 0, foot off)</div><pre id="huntList">none yet</pre></div>
+    <p class="note">For the idle hunting: start live data <b>before you drive off</b> and leave the phone in its holder –
+      don't touch it while driving. At the traffic light the counter goes up by itself. Download the CSV when you've parked.
+      Fuel trims (short + long) well above +10&nbsp;% at idle point to unmetered air (a vacuum/air leak).</p>
+  </section>
+
+  <!-- CODES -->
+  <section id="tab-codes">
+    <div class="row">
+      <button class="primary" id="btnCodes" disabled>Read engine fault codes</button>
+      <button id="btnInfo" disabled>Adapter / VIN</button>
+    </div>
+    <div class="card"><pre id="codesOut">—</pre></div>
+  </section>
+
+  <!-- SNIFF -->
+  <section id="tab-sniff">
+    <div class="row">
+      <button class="primary" id="btnSniff" disabled>Start listening</button>
+      <label class="chk">Only ID <input type="text" id="filterId" placeholder="e.g. 7E8"></label>
+    </div>
+    <div class="row">
+      <button id="btnSaveA" disabled>Save as BASELINE</button>
+      <button id="btnSaveB" disabled>Save as ACTION</button>
+      <button id="btnSniffCsv" disabled>Download CSV</button>
+    </div>
+    <p class="note" id="sniffInfo">Listens silently to the P-bus (500&nbsp;kbps). The cheap ELM327 can overflow on a busy bus;
+      it restarts automatically, or filter on one ID.</p>
+    <div class="card">
+      <table><thead><tr><th>ID</th><th>frames</th><th>Hz</th><th>last data</th><th>bytes that change</th></tr></thead>
+        <tbody id="sniffTable"></tbody></table>
+    </div>
+  </section>
+
+  <!-- COMPARE -->
+  <section id="tab-compare">
+    <p class="note">1. Listen ~30&nbsp;s doing nothing → <b>Save as BASELINE</b>.
+      2. Listen again while repeating one action (brake pedal, throttle…) → <b>Save as ACTION</b>.
+      3. Compare: shows the IDs/bytes that only move during the action.</p>
+    <div class="row">
+      <button class="primary" id="btnCompare">Compare</button>
+      <span class="note" id="cmpInfo">baseline: — · action: —</span>
+    </div>
+    <div class="card"><pre id="cmpOut">—</pre></div>
+  </section>
+
+  <!-- HELP -->
+  <section id="tab-about">
+    <div class="card note">
+      <p><b class="hl">Connecting on Android</b><br>
+      1. Pair the ELM327 in Android Bluetooth settings first (PIN 1234 or 0000).<br>
+      2. Close Car Scanner (only one app can talk to the adapter at a time).<br>
+      3. Open this page in <b>Chrome</b>, tap <b>Connect ELM327</b>, pick the adapter.<br>
+      Ignition on or engine running.</p>
+      <p><b class="hl">What it can reach</b><br>
+      The P-bus (engine computer, Trionic 8). Not the I-bus (lights, locks, SID, turn signals):
+      that's single-wire CAN, which the ELM327 can't do.</p>
+      <p><b class="hl">If Connect does nothing</b><br>
+      Your Chrome may not support Bluetooth serial yet: update Chrome, or use the laptop version (saabtool.py).</p>
+    </div>
+    <div class="card"><div class="note">Adapter log</div><pre id="log"></pre></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+/* ================== read-only guard ================== */
+const ALLOWED_AT = /^AT[A-Z0-9]+$/;
+const ALLOWED_OBD = /^(01[0-9A-F]{2}|03|09[0-9A-F]{2})$/;
+const SPP_UUID = "00001101-0000-1000-8000-00805f9b34fb";
+
+const PIDS = {
+  "0C": ["rpm", "rpm", b => (b[0] * 256 + b[1]) / 4],
+  "0D": ["speed", "km/h", b => b[0]],
+  "05": ["coolant", "°C", b => b[0] - 40],
+  "0F": ["intake air", "°C", b => b[0] - 40],
+  "0B": ["manifold", "kPa", b => b[0]],
+  "11": ["throttle", "%", b => +(b[0] * 100 / 255).toFixed(1)],
+  "06": ["short trim", "%", b => +((b[0] - 128) * 100 / 128).toFixed(1)],
+  "07": ["long trim", "%", b => +((b[0] - 128) * 100 / 128).toFixed(1)],
+  "10": ["air mass", "g/s", b => +((b[0] * 256 + b[1]) / 100).toFixed(2)],
+  "0E": ["timing", "°", b => b[0] / 2 - 64],
+  "49": ["pedal", "%", b => +(b[0] * 100 / 255).toFixed(1)],
+  "4A": ["pedal E", "%", b => +(b[0] * 100 / 255).toFixed(1)],
+  "45": ["rel. throttle", "%", b => +(b[0] * 100 / 255).toFixed(1)],
+};
+const FAST_PIDS = ["0C", "0D", "49", "11", "06", "07", "0B"];
+
+/* Rev-ups at standstill with the foot off (same logic as saabtool.py, tested there) */
+class HuntDetector {
+  constructor(rise = 150, windowS = 3, gap = 1.5, margin = 3) {
+    Object.assign(this, { rise, windowS, gap, margin, pedalMin: null, buf: [], last: -1e9, events: [] });
+  }
+  footOn(p) {
+    if (p == null) return null;
+    this.pedalMin = this.pedalMin == null ? p : Math.min(this.pedalMin, p);
+    return p > this.pedalMin + this.margin;
+  }
+  update(t, rpm, speed, pedal) {
+    const foot = this.footOn(pedal);
+    if (rpm == null || speed == null || speed > 0 || foot === true) { this.buf = []; return [foot, null]; }
+    this.buf = this.buf.filter(([bt]) => t - bt <= this.windowS);
+    let ev = null;
+    if (this.buf.length) {
+      const low = Math.min(...this.buf.map(([, r]) => r));
+      if (rpm - low >= this.rise && t - this.last > this.gap) {
+        ev = { t, from: low, to: rpm, foot }; this.events.push(ev); this.last = t;
+      }
+    }
+    this.buf.push([t, rpm]);
+    return [foot, ev];
+  }
+}
+
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function log(s) { const l = $("log"); l.textContent += s + "\n"; l.scrollTop = l.scrollHeight; }
+
+/* ================== transports ================== */
+class SerialTransport {
+  constructor(port) { this.port = port; this.onData = null; this.enc = new TextEncoder(); }
+  async open() {
+    await this.port.open({ baudRate: 38400 });
+    this.writer = this.port.writable.getWriter();
+    this.reading = true;
+    (async () => {
+      const dec = new TextDecoder();
+      while (this.reading && this.port.readable) {
+        this.reader = this.port.readable.getReader();
+        try {
+          while (true) {
+            const { value, done } = await this.reader.read();
+            if (done) break;
+            if (value && this.onData) this.onData(dec.decode(value, { stream: true }));
+          }
+        } catch (e) { log("read error: " + e.message); }
+        finally { this.reader.releaseLock(); }
+      }
+    })();
+  }
+  async write(s) { await this.writer.write(this.enc.encode(s)); }
+  async close() {
+    this.reading = false;
+    try { await this.reader?.cancel(); } catch {}
+    try { this.writer?.releaseLock(); } catch {}
+    try { await this.port.close(); } catch {}
+  }
+}
+
+class SimTransport {
+  constructor() { this.onData = null; this.monitor = false; this.rpm = 850; this.t = null; }
+  async open() {}
+  emit(s) { setTimeout(() => this.onData && this.onData(s), 0); }
+  async write(s) {
+    const c = s.trim().toUpperCase();
+    if (this.monitor) { this.stopMon(); this.emit("STOPPED\r\r>"); return; }
+    await sleep(25);
+    if (c === "ATMA") { this.startMon(); return; }
+    this.emit(this.answer(c) + "\r\r>");
+  }
+  startMon() {
+    this.monitor = true;
+    this.t = setInterval(() => {
+      if (Math.random() < 0.004) { this.stopMon(); this.emit("BUFFER FULL\r\r>"); return; }
+      let out = "";
+      for (let i = 0; i < 4; i++) {
+        const id = ["1A0", "280", "370", "5C0"][Math.floor(Math.random() * 4)];
+        const d = [];
+        for (let j = 0; j < 8; j++) d.push((id === "280" ? Math.random() * 256 : (j === 0 ? 1 : Math.random() * 3)) | 0);
+        out += id + " " + d.map(x => x.toString(16).toUpperCase().padStart(2, "0")).join(" ") + "\r";
+      }
+      this.emit(out);
+    }, 10);
+  }
+  stopMon() { this.monitor = false; clearInterval(this.t); }
+  answer(c) {
+    if (c === "ATZ" || c === "ATI") return "ELM327 v1.5 (simulated)";
+    if (c === "ATRV") return "14.1V";
+    if (c === "ATDP") return "ISO 15765-4 (CAN 11/500)";
+    if (c.startsWith("AT")) return "OK";
+    if (c === "03") return "4302013304200000";
+    if (c === "0902") return "490201" + [..."YS3FD49Y941000000"].map(x => x.charCodeAt(0).toString(16).toUpperCase()).join("");
+    if (c.startsWith("01")) {
+      const ph = (Date.now() / 1000) % 20, moving = ph < 8;           // drive 8 s, stop 12 s
+      const hunt = !moving && ((ph > 10 && ph < 10.8) || (ph > 13 && ph < 13.8));
+      const target = moving ? 2200 : hunt ? 1250 : 850;
+      this.rpm += (target - this.rpm) * 0.5 + (Math.random() - .5) * 30;
+      const pedal = this.pedalOverride ?? (moving ? 30 : 0);
+      const h = (n, w = 2) => Math.max(0, Math.round(n)).toString(16).toUpperCase().padStart(w, "0");
+      const v = { "0C": h(this.rpm * 4, 4), "0D": h(moving ? 50 : 0), "05": "82", "0F": "32", "0B": "21",
+        "11": h(moving ? 60 : 20), "06": h(128 + 12 + (Math.random() - .5) * 20), "07": h(144), "10": "0130",
+        "0E": "88", "45": "08", "49": h(pedal * 2.55 + Math.random()), "4A": h(pedal * 1.27) }[c.slice(2)];
+      return v ? "41" + c.slice(2) + v : "NO DATA";
+    }
+    return "?";
+  }
+  async close() { this.stopMon(); }
+}
+
+/* ================== ELM327 driver ================== */
+class Elm {
+  constructor(tr) {
+    this.tr = tr; this.buf = ""; this.waiter = null; this.monitorCb = null;
+    this.busy = Promise.resolve(); this.restarts = 0;
+    tr.onData = s => this.onData(s);
+  }
+  onData(s) {
+    if (this.monitorCb) {
+      this.buf += s;
+      let parts = this.buf.split(/[\r\n]/); this.buf = parts.pop();
+      for (const p of parts) {
+        if (p.includes(">")) { this.restarts++; this.tr.write("ATMA\r"); }
+        const line = p.replace(">", "").trim();
+        if (line) this.monitorCb(line);
+      }
+      if (this.buf.includes(">")) { this.buf = ""; this.restarts++; this.tr.write("ATMA\r"); }
+      return;
+    }
+    this.buf += s;
+    const i = this.buf.indexOf(">");
+    if (i >= 0 && this.waiter) {
+      const text = this.buf.slice(0, i); this.buf = this.buf.slice(i + 1);
+      const w = this.waiter; this.waiter = null; w(text);
+    }
+  }
+  cmd(c, timeout = 4000) {
+    c = c.toUpperCase().replace(/\s+/g, "");
+    if (!(ALLOWED_AT.test(c) || ALLOWED_OBD.test(c))) throw new Error("Blocked " + c + ": read-only tool");
+    const run = async () => {
+      this.buf = "";
+      const p = new Promise(res => { this.waiter = res; setTimeout(() => { if (this.waiter === res) { this.waiter = null; res(""); } }, timeout); });
+      await this.tr.write(c + "\r");
+      const text = await p;
+      const lines = text.split(/[\r\n]+/).map(s => s.trim()).filter(s => s && s !== c);
+      log("> " + c + "  →  " + lines.join(" | "));
+      return lines;
+    };
+    const r = this.busy.then(run, run); this.busy = r.catch(() => {}); return r;
+  }
+  async setup() {
+    await this.cmd("ATZ", 8000);
+    for (const c of ["ATE0", "ATL0", "ATS0", "ATH0", "ATSP6", "ATAT1"]) await this.cmd(c);
+    await this.cmd("ATCSM1"); // silent monitoring; clones may answer "?"
+  }
+  async obd(req) {
+    const lines = await this.cmd(req);
+    const want = (parseInt(req.slice(0, 2), 16) + 0x40).toString(16).toUpperCase() + req.slice(2);
+    const data = lines.filter(l => /^[0-9A-F:]+$/.test(l)).map(l => l.replace(/^\d:/, "")).join("");
+    const i = data.indexOf(want);
+    if (i < 0) return null;
+    const hex = data.slice(i + want.length), out = [];
+    for (let j = 0; j + 1 < hex.length; j += 2) out.push(parseInt(hex.slice(j, j + 2), 16));
+    return out;
+  }
+  async startMonitor(cb, filter) {
+    await this.cmd("ATH1"); await this.cmd("ATS1"); await this.cmd("ATCAF0");
+    if (filter) await this.cmd("ATCRA" + filter); else await this.cmd("ATAR");
+    this.restarts = 0; this.buf = ""; this.monitorCb = cb;
+    await this.tr.write("ATMA\r");
+  }
+  async stopMonitor() {
+    this.monitorCb = null; this.buf = "";
+    const p = new Promise(res => { this.waiter = res; setTimeout(() => { if (this.waiter === res) { this.waiter = null; res(""); } }, 1500); });
+    await this.tr.write("\r");
+    await p;
+    await this.cmd("ATH0"); await this.cmd("ATS0"); await this.cmd("ATCAF1"); await this.cmd("ATAR");
+  }
+}
+
+/* ================== app state ================== */
+let elm = null, tr = null, liveOn = false, sniffOn = false;
+let liveRows = [], livePids = [], frames = [], capA = null, capB = null, t0 = 0;
+const FRAME = /^([0-9A-F]{3}|[0-9A-F]{8})\s*((?:[0-9A-F]{2}\s*){0,8})$/;
+
+function setConnected(on, label) {
+  $("status").textContent = on ? label : "not connected";
+  $("status").classList.toggle("on", on);
+  for (const id of ["btnLive", "btnCodes", "btnInfo", "btnSniff", "btnDisconnect", "btnPedal"]) $(id).disabled = !on;
+  $("btnConnect").disabled = on; $("btnSim").disabled = on;
+}
+
+async function connect(sim) {
+  try {
+    if (sim) tr = new SimTransport();
+    else {
+      if (!("serial" in navigator)) {
+        alert("This browser can't open Bluetooth serial ports. Use Chrome on Android (recent version) or Chrome/Edge on a laptop.");
+        return;
+      }
+      const port = await navigator.serial.requestPort({ allowedBluetoothServiceClassIds: [SPP_UUID] });
+      tr = new SerialTransport(port);
+    }
+    await tr.open();
+    elm = new Elm(tr);
+    $("status").textContent = "connecting…";
+    await elm.setup();
+    const id = (await elm.cmd("ATI")).join(" ");
+    setConnected(true, sim ? "simulated car" : (id || "ELM327"));
+  } catch (e) {
+    log("connect failed: " + e.message);
+    $("status").textContent = "connect failed: " + e.message;
+    try { await tr?.close(); } catch {}
+  }
+}
+
+async function disconnect() {
+  liveOn = false;
+  if (sniffOn) await toggleSniff();
+  await sleep(200);
+  try { await tr.close(); } catch {}
+  elm = tr = null; setConnected(false);
+  $("btnLive").textContent = "Start live data";
+}
+
+/* ================== live ================== */
+function buildGauges() {
+  $("gauges").innerHTML = livePids.map(p =>
+    `<div class="gauge" id="g${p}"><div class="k">${PIDS[p][0]}</div><span class="v">–</span><span class="u">${PIDS[p][1]}</span></div>`).join("");
+}
+
+let det = null;
+async function toggleLive() {
+  if (liveOn) { liveOn = false; $("btnLive").textContent = "Start live data"; return; }
+  if (sniffOn) await toggleSniff();
+  $("liveInfo").textContent = "checking which values the engine computer answers…";
+  livePids = [];
+  const wanted = $("fastMode").checked ? FAST_PIDS : Object.keys(PIDS);
+  for (const p of wanted) if ((await elm.obd("01" + p)) !== null) livePids.push(p);
+  if (!livePids.length) { $("liveInfo").textContent = "No answer: ignition on? correct adapter?"; return; }
+  buildGauges(); liveRows = []; t0 = performance.now(); liveOn = true; det = new HuntDetector();
+  $("huntList").textContent = "none yet"; $("gHunts").querySelector(".v").textContent = "0";
+  $("btnLive").textContent = "Stop"; $("btnLiveCsv").disabled = false;
+  $("liveInfo").textContent = livePids.includes("49") ? "" : "This car doesn't report the pedal: foot on/off unknown, rev-ups are still counted.";
+  while (liveOn && elm) {
+    const row = { t: +((performance.now() - t0) / 1000).toFixed(2) };
+    for (const p of livePids) {
+      if (!liveOn) break;
+      const b = await elm.obd("01" + p);
+      const v = b ? PIDS[p][2](b) : null;
+      row[p] = v;
+      const g = $("g" + p);
+      if (g) {
+        g.querySelector(".v").textContent = v ?? "–";
+        g.classList.toggle("warn", (p === "06" || p === "07") && v !== null && Math.abs(v) > 10);
+      }
+    }
+    const [foot, ev] = det.update(row.t, row["0C"], row["0D"], row["49"]);
+    row.foot = foot; row.hunt = ev ? 1 : 0;
+    const gf = $("gFoot").querySelector(".v");
+    gf.textContent = foot === null ? "?" : foot ? "ON" : "off";
+    $("gFoot").classList.toggle("warn", foot === true);
+    if (ev) {
+      $("gHunts").querySelector(".v").textContent = det.events.length;
+      $("gHunts").classList.add("warn");
+      $("huntList").textContent = det.events.map(e =>
+        `${e.t.toFixed(1).padStart(7)} s   ${Math.round(e.from)} → ${Math.round(e.to)} rpm   foot ${e.foot === false ? "OFF" : "unknown"}`).join("\n");
+    }
+    liveRows.push(row); drawChart();
+    if (livePids.includes("49") || liveRows.length > 1) $("liveInfo").textContent = `${liveRows.length} samples · ${row.t}s`;
+  }
+}
+
+async function pedalTest() {
+  liveOn = false; $("btnLive").textContent = "Start live data";
+  if (sniffOn) await toggleSniff();
+  $("pedalCard").style.display = "block";
+  const out = $("pedalOut");
+  if ((await elm.obd("0149")) === null) {
+    out.textContent = "This car doesn't report the accelerator pedal (PID 49).\nFoot on/off can't be detected; rpm and throttle are still logged.";
+    return;
+  }
+  const steps = [["Keep your foot OFF the accelerator", 4], ["Press the accelerator about halfway", 4], ["Release the accelerator", 4]];
+  const res = []; let text = "";
+  for (const [msg, secs] of steps) {
+    const vals = [], end = performance.now() + secs * 1000;
+    while (performance.now() < end) {
+      const left = Math.ceil((end - performance.now()) / 1000);
+      out.textContent = text + `>>> ${msg}  (${left} s)`;
+      const b = await elm.obd("0149"); if (b) vals.push(PIDS["49"][2](b));
+    }
+    const r = vals.length ? [Math.min(...vals), Math.max(...vals)] : [null, null];
+    res.push(r); text += `${msg}: pedal ${r[0]} … ${r[1]} %\n`;
+  }
+  const [off, pr, rel] = res;
+  let verdict;
+  if ([off[1], pr[1], rel[0]].includes(null)) verdict = "No readings – check the connection.";
+  else if (pr[1] - off[1] >= 10 && rel[0] - off[1] < 3) verdict = `OK – pedal sensor works (rest ~${off[1]} %, pressed up to ${pr[1]} %).`;
+  else verdict = "Unclear – the value didn't change as expected. Try again.";
+  out.textContent = text + "\nRESULT: " + verdict;
+}
+
+function drawChart() {
+  const c = $("chart"), dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== w * dpr) { c.width = w * dpr; c.height = h * dpr; }
+  const x = c.getContext("2d"); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, w, h);
+  const rows = liveRows.slice(-150); if (rows.length < 2) return;
+  x.strokeStyle = "#1f2a22"; x.lineWidth = 1;
+  const yTrim = v => h / 2 - (v / 25) * (h / 2 - 8);   // ±25 %
+  for (const v of [-10, 0, 10]) { x.beginPath(); x.moveTo(0, yTrim(v)); x.lineTo(w, yTrim(v)); x.stroke(); }
+  x.fillStyle = "#7c9283"; x.font = "10px monospace"; x.fillText("+10%", 4, yTrim(10) - 3); x.fillText("-10%", 4, yTrim(-10) - 3);
+  const rpms = rows.map(r => r["0C"]).filter(v => v != null);
+  const lo = Math.min(...rpms, 600), hi = Math.max(...rpms, 1200);
+  const series = [["0C", "#6dff8f", v => h - 8 - (v - lo) / (hi - lo) * (h - 16)], ["06", "#ffb547", yTrim], ["07", "#6fb7ff", yTrim]];
+  for (const [p, col, fy] of series) {
+    if (!livePids.includes(p)) continue;
+    x.strokeStyle = col; x.lineWidth = 2; x.beginPath(); let first = true;
+    rows.forEach((r, i) => { if (r[p] == null) return; const px = i / (rows.length - 1) * w, py = fy(r[p]);
+      if (first) { x.moveTo(px, py); first = false; } else x.lineTo(px, py); });
+    x.stroke();
+  }
+  x.fillStyle = "#ff6b6b";
+  rows.forEach((r, i) => { if (r.hunt) { const px = i / (rows.length - 1) * w; x.fillRect(px - 1, 0, 3, h); } });
+  x.fillStyle = "#6dff8f"; x.fillText(`${Math.round(lo)}–${Math.round(hi)} rpm`, w - 92, 12);
+}
+
+/* ================== codes ================== */
+function decodeDtc(a, b) {
+  return "PCBU"[(a >> 6) & 3] + ((a >> 4) & 3) + (a & 15).toString(16).toUpperCase() +
+    (b >> 4).toString(16).toUpperCase() + (b & 15).toString(16).toUpperCase();
+}
+async function readCodes() {
+  liveOn = false; if (sniffOn) await toggleSniff();
+  $("codesOut").textContent = "reading…";
+  const d = await elm.obd("03");
+  if (!d) { $("codesOut").textContent = "No answer from the engine computer (ignition on?)."; return; }
+  const n = d[0] || 0, codes = [];
+  for (let i = 1; i < 1 + 2 * n && i + 1 < d.length; i += 2) if (d[i] || d[i + 1]) codes.push(decodeDtc(d[i], d[i + 1]));
+  $("codesOut").textContent = codes.length ? "Stored engine codes:\n  " + codes.join("\n  ") +
+    "\n\nSend these to your Saab mechanic chat for the meaning on a 9-3 B207." : "No stored engine fault codes.";
+}
+async function readInfo() {
+  liveOn = false; if (sniffOn) await toggleSniff();
+  const out = [];
+  out.push("Adapter : " + (await elm.cmd("ATI")).join(" "));
+  out.push("Battery : " + (await elm.cmd("ATRV")).join(" "));
+  out.push("Protocol: " + (await elm.cmd("ATDP")).join(" "));
+  const v = await elm.obd("0902");
+  if (v) { const t = v.filter(b => b > 32 && b < 127).map(b => String.fromCharCode(b)).join(""); out.push("VIN     : " + t.slice(-17)); }
+  $("codesOut").textContent = out.join("\n");
+}
+
+/* ================== sniff ================== */
+function summarise(fr) {
+  const by = {};
+  for (const f of fr) {
+    const s = by[f.id] ||= { n: 0, first: f.t, last: f.t, vals: [], data: f.d };
+    s.n++; s.last = f.t; s.data = f.d;
+    f.d.forEach((b, i) => (s.vals[i] ||= new Set()).add(b));
+  }
+  for (const s of Object.values(by)) s.hz = s.n / Math.max(s.last - s.first, 0.001);
+  return by;
+}
+let sniffTimer = null;
+async function toggleSniff() {
+  if (sniffOn) {
+    sniffOn = false; clearInterval(sniffTimer);
+    await elm.stopMonitor();
+    $("btnSniff").textContent = "Start listening";
+    renderSniff(); return;
+  }
+  liveOn = false; $("btnLive").textContent = "Start live data"; await sleep(150);
+  const f = $("filterId").value.trim().toUpperCase();
+  if (f && !/^([0-9A-F]{3}|[0-9A-F]{8})$/.test(f)) { alert("Filter must be a CAN ID like 7E8"); return; }
+  frames = []; t0 = performance.now(); sniffOn = true;
+  $("btnSniff").textContent = "Stop";
+  for (const id of ["btnSaveA", "btnSaveB", "btnSniffCsv"]) $(id).disabled = false;
+  await elm.startMonitor(line => {
+    const m = FRAME.exec(line);
+    if (m) frames.push({ t: (performance.now() - t0) / 1000, id: m[1], d: m[2].trim().split(/\s+/).filter(Boolean) });
+  }, f);
+  sniffTimer = setInterval(renderSniff, 500);
+}
+function renderSniff() {
+  const s = summarise(frames);
+  $("sniffTable").innerHTML = Object.keys(s).sort().map(id => {
+    const v = s[id];
+    const ch = v.vals.map((set, i) => set.size > 1 ? `<span class="hl">${i}</span>` : "·").join(" ");
+    return `<tr><td>${id}</td><td>${v.n}</td><td>${v.hz.toFixed(1)}</td><td>${v.data.join(" ")}</td><td>${ch}</td></tr>`;
+  }).join("");
+  const secs = frames.length ? frames[frames.length - 1].t.toFixed(1) : "0";
+  $("sniffInfo").textContent = `${frames.length} frames · ${secs}s · ${elm ? elm.restarts : 0} adapter restarts`;
+}
+
+/* ================== compare ================== */
+function compare() {
+  if (!capA || !capB) { $("cmpOut").textContent = "Save a BASELINE and an ACTION capture first (Sniff tab)."; return; }
+  const a = summarise(capA), b = summarise(capB), out = [];
+  for (const id of Object.keys(b).sort()) {
+    if (!a[id]) { out.push(`${id}: NEW id, only seen during the action`); continue; }
+    b[id].vals.forEach((set, i) => {
+      const base = a[id].vals[i] || new Set();
+      if (set.size > 1 && base.size <= 1) out.push(`${id} byte ${i}: ${[...set].sort().slice(0, 10).join(" ")}${set.size > 10 ? " …" : ""}`);
+    });
+  }
+  $("cmpOut").textContent = out.length ? "Only moving during the ACTION:\n  " + out.join("\n  ")
+    : "Nothing obvious. Try longer captures, or repeat the action more often.";
+}
+
+/* ================== CSV ================== */
+function download(name, text) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+}
+const stamp = () => new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+
+/* ================== wiring ================== */
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("active", x === b));
+  document.querySelectorAll("section").forEach(s => s.classList.toggle("active", s.id === "tab-" + b.dataset.tab));
+  if (b.dataset.tab === "live") drawChart();
+});
+$("btnConnect").onclick = () => connect(false);
+$("btnSim").onclick = () => connect(true);
+$("btnDisconnect").onclick = disconnect;
+$("btnLive").onclick = toggleLive;
+$("btnCodes").onclick = readCodes;
+$("btnPedal").onclick = pedalTest;
+$("btnInfo").onclick = readInfo;
+$("btnSniff").onclick = toggleSniff;
+function saveCap(which) {
+  const copy = frames.slice();
+  if (which === "A") capA = copy; else capB = copy;
+  frames = []; t0 = performance.now();          // next recording starts fresh
+  $("cmpInfo").textContent = `baseline: ${capA ? capA.length + " frames" : "—"} · action: ${capB ? capB.length + " frames" : "—"}`;
+  $("sniffInfo").textContent = `Saved ${copy.length} frames as ${which === "A" ? "BASELINE" : "ACTION"}. Recording continues fresh.`;
+}
+$("btnSaveA").onclick = () => saveCap("A");
+$("btnSaveB").onclick = () => saveCap("B");
+$("btnCompare").onclick = compare;
+$("btnLiveCsv").onclick = () => {
+  const head = ["t", ...livePids.map(p => PIDS[p][0].replace(/[\s.]+/g, "_")), "foot_on", "hunt"];
+  download(`live_${stamp()}.csv`, [head.join(","), ...liveRows.map(r =>
+    [r.t, ...livePids.map(p => r[p] ?? ""), r.foot == null ? "" : +r.foot, r.hunt].join(","))].join("\n"));
+};
+$("btnSniffCsv").onclick = () => download(`sniff_${stamp()}.csv`,
+  ["t,id,data", ...frames.map(f => `${f.t.toFixed(4)},${f.id},${f.d.join(" ")}`)].join("\n"));
+window.addEventListener("resize", drawChart);
+if (!("serial" in navigator)) $("hint").innerHTML += ' <span class="warnText">This browser has no Web Serial: Connect needs Chrome. "Try without car" works everywhere.</span>';
+</script>
+</body>
+</html>
