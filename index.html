@@ -88,6 +88,7 @@
       <label class="chk"><input type="checkbox" id="fastMode" checked> Fast mode (rpm, speed, pedal, trims – best for idle hunting)</label>
     </div>
     <div class="row"><span class="note" id="liveInfo"></span></div>
+    <div class="row"><span class="note" id="awake"></span></div>
     <div class="card" id="pedalCard" style="display:none"><pre id="pedalOut"></pre></div>
     <div class="grid">
       <div class="gauge" id="gFoot"><div class="k" id="gFootK">foot on pedal</div><span class="v">–</span></div>
@@ -156,6 +157,7 @@
       1. Pair the ELM327 in Android Bluetooth settings first (PIN 1234 or 0000).<br>
       2. Close Car Scanner (only one app can talk to the adapter at a time).<br>
       3. Open this page in <b>Chrome</b>, tap <b>Connect ELM327</b>, pick the adapter.<br>
+      While recording, keep this page open in front: the screen stays on by itself. Plug the phone into a charger.<br>
       Ignition on or engine running.</p>
       <p><b class="hl">What it can reach</b><br>
       The P-bus (engine computer, Trionic 8). Not the I-bus (lights, locks, SID, turn signals):
@@ -413,7 +415,7 @@ async function connect(sim) {
 }
 
 async function disconnect() {
-  liveOn = false;
+  liveOn = false; keepAwake(false);
   if (sniffOn) await toggleSniff();
   await sleep(200);
   try { await tr.close(); } catch {}
@@ -427,10 +429,39 @@ function buildGauges() {
     `<div class="gauge" id="g${p}"><div class="k">${PIDS[p][0]}</div><span class="v">–</span><span class="u">${PIDS[p][1]}</span></div>`).join("");
 }
 
+/* Keep the screen on while recording: Chrome pauses pages when the screen turns off */
+let wakeLock = null, wantAwake = false, lastHidden = null;
+async function keepAwake(on) {
+  wantAwake = on;
+  try {
+    if (on && !wakeLock && "wakeLock" in navigator && document.visibilityState === "visible") {
+      wakeLock = await navigator.wakeLock.request("screen");
+      wakeLock.addEventListener("release", () => { wakeLock = null; showAwake(); });
+    } else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch (e) { log("wake lock: " + e.message); wakeLock = null; }
+  showAwake();
+}
+function showAwake() {
+  const el = $("awake");
+  if (!wantAwake) { el.textContent = ""; return; }
+  el.innerHTML = wakeLock ? '<span class="hl">● screen stays on while recording</span>'
+    : '<span class="warnText">⚠ screen may turn off – set screen timeout to 10 min in Android settings</span>';
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") { lastHidden = performance.now(); return; }
+  if (wantAwake) keepAwake(true);                          // re-acquire after coming back
+  if (lastHidden && liveOn) {
+    const gap = ((performance.now() - lastHidden) / 1000).toFixed(0);
+    if (gap > 2) log(`page was in the background for ${gap} s – recording may have a gap`);
+  }
+  lastHidden = null;
+});
+
 let det = null;
 async function toggleLive() {
-  if (liveOn) { liveOn = false; $("btnLive").textContent = "Start live data"; return; }
+  if (liveOn) { liveOn = false; $("btnLive").textContent = "Start live data"; keepAwake(false); return; }
   if (sniffOn) await toggleSniff();
+  keepAwake(true);
   $("liveInfo").textContent = "checking which values the engine computer answers…";
   livePids = [];
   const wanted = $("fastMode").checked ? FAST_PIDS : Object.keys(PIDS);
