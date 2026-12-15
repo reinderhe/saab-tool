@@ -65,6 +65,7 @@
     <button class="primary" id="btnConnect">Connect ELM327</button>
     <button id="btnSim">Try without car</button>
     <button id="btnDisconnect" disabled>Disconnect</button>
+    <button id="btnConnectAll">Connect (show all ports)</button>
   </div>
   <p class="note" id="hint">Read-only: this page only sends adapter setup commands and standard OBD requests
     (modes 01, 03, 09). It cannot clear codes, send raw CAN frames or write to any module.</p>
@@ -162,8 +163,13 @@
       <p><b class="hl">What it can reach</b><br>
       The P-bus (engine computer, Trionic 8). Not the I-bus (lights, locks, SID, turn signals):
       that's single-wire CAN, which the ELM327 can't do.</p>
-      <p><b class="hl">If Connect does nothing</b><br>
-      Your Chrome may not support Bluetooth serial yet: update Chrome, or use the laptop version (saabtool.py).</p>
+      <p><b class="hl">If the list says "no devices"</b><br>
+      1. Android Settings → Apps → Chrome → Permissions → <b>Nearby devices: Allow</b>.<br>
+      2. Update Chrome in the Play Store.<br>
+      3. The ELM327 must be <b>paired</b> in Android Bluetooth settings (it shows as paired, not necessarily "connected").
+         Force-stop Car Scanner so it doesn't hold the adapter.<br>
+      4. Try <b>Connect (show all ports)</b>.<br>
+      5. Still nothing: send a screenshot of the adapter log below.</p>
     </div>
     <div class="card"><div class="note">Adapter log</div><pre id="log"></pre></div>
   </section>
@@ -387,10 +393,10 @@ function setConnected(on, label) {
   $("status").textContent = on ? label : "not connected";
   $("status").classList.toggle("on", on);
   for (const id of ["btnLive", "btnCodes", "btnInfo", "btnSniff", "btnDisconnect", "btnPedal"]) $(id).disabled = !on;
-  $("btnConnect").disabled = on; $("btnSim").disabled = on;
+  $("btnConnect").disabled = on; $("btnSim").disabled = on; $("btnConnectAll").disabled = on;
 }
 
-async function connect(sim) {
+async function connect(sim, showAll = false) {
   try {
     if (sim) tr = new SimTransport();
     else {
@@ -398,7 +404,11 @@ async function connect(sim) {
         alert("This browser can't open Bluetooth serial ports. Use Chrome on Android (recent version) or Chrome/Edge on a laptop.");
         return;
       }
-      const port = await navigator.serial.requestPort({ allowedBluetoothServiceClassIds: [SPP_UUID] });
+      // Ask for Bluetooth serial (SPP) ports explicitly; "show all" drops the filter
+      const opts = { allowedBluetoothServiceClassIds: [SPP_UUID] };
+      if (!showAll) opts.filters = [{ bluetoothServiceClassId: SPP_UUID }];
+      log("Chrome: " + (navigator.userAgent.match(/Chrome\/[\d.]+/) || ["?"])[0] + (showAll ? " · all ports" : " · SPP filter"));
+      const port = await navigator.serial.requestPort(opts);
       tr = new SerialTransport(port);
     }
     await tr.open();
@@ -662,6 +672,7 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
 });
 $("btnConnect").onclick = () => connect(false);
 $("btnSim").onclick = () => connect(true);
+$("btnConnectAll").onclick = () => connect(false, true);
 $("btnDisconnect").onclick = disconnect;
 $("btnLive").onclick = toggleLive;
 $("btnCodes").onclick = readCodes;
