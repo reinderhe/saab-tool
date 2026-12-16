@@ -40,7 +40,7 @@
   canvas { width: 100%; height: 170px; display: block; }
   .legend { font-size: 12px; color: var(--dim); display: flex; gap: 14px; flex-wrap: wrap; }
   .legend i { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin-right: 5px; }
-  pre, .mono { font: 13px/1.5 var(--mono); white-space: pre-wrap; word-break: break-all; }
+  pre, .mono { font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
   table { width: 100%; border-collapse: collapse; font: 13px var(--mono); }
   th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); }
   th { color: var(--dim); font-weight: 500; }
@@ -74,6 +74,7 @@
     <button data-tab="live" class="active">Live</button>
     <button data-tab="codes">Fault codes</button>
     <button data-tab="sniff">Sniff P-bus</button>
+    <button data-tab="cat">Catalyst test</button>
     <button data-tab="compare">Compare</button>
     <button data-tab="about">Help</button>
   </nav>
@@ -139,6 +140,37 @@
     </div>
   </section>
 
+  <!-- CATALYST -->
+  <section id="tab-cat">
+    <div class="card note">
+      <b class="hl">How to run it</b> (for code P0420)<br>
+      1. Drive at least 10 minutes first, so the engine and catalytic converter are hot.<br>
+      2. Park safely, handbrake on, <b>neutral</b>. Tap Start.<br>
+      3. Hold the engine at a steady <b>2000–2500 rpm</b> for about 60 seconds.<br>
+      4. Then give it <b>one quick rev to ~3500 rpm</b> and let go (checks the rear sensor reacts).<br>
+      5. Tap Stop and read the result. Or record it while cruising steadily on the road (phone in the holder).
+    </div>
+    <div class="row">
+      <button class="primary" id="btnCat" disabled>Start catalyst test</button>
+      <button id="btnCatCsv" disabled>Download CSV</button>
+    </div>
+    <div class="grid">
+      <div class="gauge"><div class="k">front O2 (before cat)</div><span class="v" id="cFront">–</span><span class="u">V</span></div>
+      <div class="gauge"><div class="k">rear O2 (after cat)</div><span class="v" id="cRear">–</span><span class="u">V</span></div>
+      <div class="gauge"><div class="k">front switches</div><span class="v" id="cFs">0</span></div>
+      <div class="gauge"><div class="k">rear switches</div><span class="v" id="cRs">0</span></div>
+    </div>
+    <div class="card">
+      <canvas id="catChart"></canvas>
+      <div class="legend">
+        <span><i style="background:#6fb7ff"></i>front O2 V</span>
+        <span><i style="background:#ffb547"></i>rear O2 V</span>
+        <span><i style="background:#6dff8f"></i>rpm (scaled)</span>
+      </div>
+    </div>
+    <div class="card"><pre id="catOut">Not started.</pre></div>
+  </section>
+
   <!-- COMPARE -->
   <section id="tab-compare">
     <p class="note">1. Listen ~30&nbsp;s doing nothing → <b>Save as BASELINE</b>.
@@ -193,6 +225,8 @@ const PIDS = {
   "07": ["long trim", "%", b => +((b[0] - 128) * 100 / 128).toFixed(1)],
   "10": ["air mass", "g/s", b => +((b[0] * 256 + b[1]) / 100).toFixed(2)],
   "0E": ["timing", "°", b => b[0] / 2 - 64],
+  "14": ["O2 front", "V", b => +(b[0] / 200).toFixed(3)],   // bank 1 sensor 1 (before cat)
+  "15": ["O2 rear", "V", b => +(b[0] / 200).toFixed(3)],    // bank 1 sensor 2 (after cat)
   "49": ["pedal", "%", b => +(b[0] * 100 / 255).toFixed(1)],
   "4A": ["pedal E", "%", b => +(b[0] * 100 / 255).toFixed(1)],
   "45": ["rel. throttle", "%", b => +(b[0] * 100 / 255).toFixed(1)],
@@ -299,13 +333,22 @@ class SimTransport {
     if (c.startsWith("01")) {
       const ph = (Date.now() / 1000) % 20, moving = ph < 8;           // drive 8 s, stop 12 s
       const hunt = !moving && ((ph > 10 && ph < 10.8) || (ph > 13 && ph < 13.8));
-      const target = moving ? 2200 : hunt ? 1250 : 850;
+      const target = this.blip ? 3600 : this.catMode ? 2200 : moving ? 2200 : hunt ? 1250 : 850;
+      if (this.blip) this.blipEnd = Date.now();
       this.rpm += (target - this.rpm) * 0.5 + (Math.random() - .5) * 30;
       const pedal = this.pedalOverride ?? (moving ? 30 : 0);
       const h = (n, w = 2) => Math.max(0, Math.round(n)).toString(16).toUpperCase().padStart(w, "0");
       const v = { "0C": h(this.rpm * 4, 4), "0D": h(moving ? 50 : 0), "05": "82", "0F": "32", "0B": "21",
         "11": h((this.pedalOverride ?? (moving ? 30 : 0)) * 2 + 20), "06": h(128 + 12 + (Math.random() - .5) * 20), "07": h(144), "10": "0130",
         "0E": "88", "45": "08", "49": h(pedal * 2.55 + Math.random()), "4A": h(pedal * 1.27) }[c.slice(2)];
+      if (c === "0114" || c === "0115") {
+        const tt = Date.now() / 1000, front = 0.5 + 0.4 * Math.sign(Math.sin(tt * Math.PI * 1.3)) * Math.min(1, Math.abs(Math.sin(tt * Math.PI * 1.3)) * 3);
+        const mode = this.catMode || "ok";
+        const afterBlip = Date.now() - (this.blipEnd || 0) < 2500;
+        const rear = mode === "worn" ? front * 0.95 + 0.02 : mode === "deadrear" ? 0.45
+          : this.rpm > 3000 ? 0.85 : afterBlip ? 0.1 : 0.66 + Math.sin(tt / 3) * 0.04;
+        return "41" + c.slice(2) + h(Math.max(0, Math.min(1.27, c === "0114" ? front : rear)) * 200) + "FF";
+      }
       if (this.noPedal && (c === "0149" || c === "014A")) return "NO DATA";
       return v ? "41" + c.slice(2) + v : "NO DATA";
     }
@@ -392,7 +435,7 @@ const FRAME = /^([0-9A-F]{3}|[0-9A-F]{8})\s*((?:[0-9A-F]{2}\s*){0,8})$/;
 function setConnected(on, label) {
   $("status").textContent = on ? label : "not connected";
   $("status").classList.toggle("on", on);
-  for (const id of ["btnLive", "btnCodes", "btnInfo", "btnSniff", "btnDisconnect", "btnPedal"]) $(id).disabled = !on;
+  for (const id of ["btnLive", "btnCodes", "btnInfo", "btnSniff", "btnDisconnect", "btnPedal", "btnCat"]) $(id).disabled = !on;
   $("btnConnect").disabled = on; $("btnSim").disabled = on; $("btnConnectAll").disabled = on;
 }
 
@@ -425,7 +468,7 @@ async function connect(sim, showAll = false) {
 }
 
 async function disconnect() {
-  liveOn = false; keepAwake(false);
+  liveOn = false; catOn = false; keepAwake(false);
   if (sniffOn) await toggleSniff();
   await sleep(200);
   try { await tr.close(); } catch {}
@@ -642,6 +685,111 @@ function renderSniff() {
 }
 
 /* ================== compare ================== */
+/* ================== catalyst test ================== */
+/* Counts lean<->rich switches with hysteresis (below 0.35 V = lean, above 0.55 V = rich).
+   A healthy converter stores oxygen, so the rear sensor stays fairly steady while the
+   front one switches; a worn converter lets the rear sensor copy the front one. */
+function countSwitches(vals, lo = 0.35, hi = 0.55) {
+  let state = null, n = 0;
+  for (const v of vals) {
+    if (v == null) continue;
+    const s = v < lo ? "L" : v > hi ? "R" : null;
+    if (s && state && s !== state) n++;
+    if (s) state = s;
+  }
+  return n;
+}
+function catVerdict(front, rear, rpms = []) {
+  const f = front.filter(v => v != null), r = rear.filter(v => v != null);
+  if (f.length < 20 || r.length < 20) return { text: "Not enough readings yet – keep going (at least ~30 s).", level: "wait" };
+  const fs = countSwitches(f), rs = countSwitches(r);
+  const rMin = Math.min(...r), rMax = Math.max(...r), rMean = r.reduce((a, b) => a + b, 0) / r.length;
+  const ratio = fs ? rs / fs : null;
+  const lines = [`Front switches: ${fs}   Rear switches: ${rs}   Ratio rear/front: ${ratio == null ? "–" : ratio.toFixed(2)}`,
+    `Rear sensor: min ${rMin.toFixed(2)} V · avg ${rMean.toFixed(2)} V · max ${rMax.toFixed(2)} V`, ""];
+  const revDone = rpms.some(v => v != null && v >= 3000);
+  lines.splice(2, 0, revDone ? "Quick rev: done ✓" : "Quick rev: not done yet (rev once to ~3500 rpm and let go)");
+  let level, verdict;
+  if (fs < 6) {
+    level = "unclear";
+    verdict = "The FRONT sensor hardly switches. Engine not warm yet / not in closed loop, rpm not steady, or the front sensor is slow. Warm up and try again.";
+  } else if (rMax - rMin < 0.1 && revDone) {
+    level = "sensor";
+    verdict = `The REAR sensor didn't react to the quick rev (stuck around ${rMean.toFixed(2)} V). A working sensor goes rich (>0.7 V) on the rev and lean (<0.2 V) when you let go. ` +
+      "Suspect the rear O2 sensor or its wiring – a much cheaper fix than a converter.";
+  } else if (rMax - rMin < 0.1 && (rMean < 0.5 || rMean > 0.9)) {
+    level = "sensor?";
+    verdict = `The REAR sensor is flat at ${rMean.toFixed(2)} V, an unusual value for a hot converter. Do the quick rev to check whether it reacts at all.`;
+  } else if (ratio <= 0.3) {
+    level = "ok";
+    verdict = "Rear sensor is calm while the front switches: the catalytic converter is storing oxygen. " +
+      (revDone ? "" : "Do the quick rev to confirm the rear sensor is alive. ") +
+      "If P0420 keeps coming back, look at an exhaust leak or a lazy rear sensor before buying a converter.";
+  } else if (ratio < 0.7) {
+    level = "borderline";
+    verdict = "Rear sensor follows the front partly: converter is getting tired (borderline). Check for exhaust leaks first and repeat when fully hot.";
+  } else {
+    level = "worn";
+    verdict = "Rear sensor copies the front sensor: the converter is no longer storing oxygen. That fits P0420. " +
+      "Rule out an exhaust leak before the converter first – a leak gives the same picture.";
+  }
+  lines.push("RESULT: " + verdict);
+  return { text: lines.join("\n"), level, fs, rs, ratio };
+}
+
+let catOn = false, catRows = [];
+async function toggleCat() {
+  if (catOn) { catOn = false; keepAwake(false); $("btnCat").textContent = "Start catalyst test"; return; }
+  liveOn = false; $("btnLive").textContent = "Start live data";
+  if (sniffOn) await toggleSniff();
+  await sleep(150);
+  $("catOut").textContent = "checking oxygen sensors…";
+  const has14 = (await elm.obd("0114")) !== null, has15 = (await elm.obd("0115")) !== null;
+  if (!has14 || !has15) {
+    $("catOut").textContent = `The car didn't answer for the ${!has14 ? "front" : ""}${!has14 && !has15 ? " and " : ""}${!has15 ? "rear" : ""} oxygen sensor (PID 14/15).\n` +
+      "Some cars report these differently – send me a screenshot of the adapter log (Help tab).";
+    return;
+  }
+  catRows = []; catOn = true; keepAwake(true); t0 = performance.now();
+  $("btnCat").textContent = "Stop"; $("btnCatCsv").disabled = false;
+  let last = 0;
+  while (catOn && elm) {
+    const row = { t: +((performance.now() - t0) / 1000).toFixed(2) };
+    for (const p of ["14", "15", "14", "15", "0C"]) {          // sensors twice per rpm reading = faster
+      if (!catOn) break;
+      const b = await elm.obd("01" + p);
+      if (p === "0C") row.rpm = b ? PIDS[p][2](b) : null;
+      else {
+        const v = b ? PIDS[p][2](b) : null;
+        catRows.push({ t: +((performance.now() - t0) / 1000).toFixed(2), p, v });
+        $(p === "14" ? "cFront" : "cRear").textContent = v ?? "–";
+      }
+    }
+    catRows.push({ t: row.t, p: "0C", v: row.rpm });
+    const front = catRows.filter(r => r.p === "14").map(r => r.v), rear = catRows.filter(r => r.p === "15").map(r => r.v);
+    $("cFs").textContent = countSwitches(front); $("cRs").textContent = countSwitches(rear);
+    drawCat();
+    if (performance.now() - last > 1000) { last = performance.now(); $("catOut").textContent = `${row.t.toFixed(0)} s recorded\n\n` + catVerdict(front, rear, catRows.filter(r => r.p === "0C").map(r => r.v)).text; }
+  }
+  const front = catRows.filter(r => r.p === "14").map(r => r.v), rear = catRows.filter(r => r.p === "15").map(r => r.v);
+  $("catOut").textContent = catVerdict(front, rear, catRows.filter(r => r.p === "0C").map(r => r.v)).text;
+}
+function drawCat() {
+  const c = $("catChart"), dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== w * dpr) { c.width = w * dpr; c.height = h * dpr; }
+  const x = c.getContext("2d"); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, w, h);
+  const tMax = catRows.length ? catRows[catRows.length - 1].t : 0, tMin = Math.max(0, tMax - 40);
+  const px = t => (t - tMin) / Math.max(tMax - tMin, 1) * w, py = v => h - 6 - v / 1.0 * (h - 12);
+  x.strokeStyle = "#1f2a22"; for (const v of [0.35, 0.55]) { x.beginPath(); x.moveTo(0, py(v)); x.lineTo(w, py(v)); x.stroke(); }
+  x.fillStyle = "#7c9283"; x.font = "10px monospace"; x.fillText("rich", 4, py(0.9)); x.fillText("lean", 4, py(0.08));
+  for (const [p, col, f] of [["0C", "#6dff8f", v => v / 4000], ["14", "#6fb7ff", v => v], ["15", "#ffb547", v => v]]) {
+    x.strokeStyle = col; x.lineWidth = p === "0C" ? 1 : 2; x.beginPath(); let first = true;
+    for (const r of catRows) { if (r.p !== p || r.v == null || r.t < tMin) continue;
+      const X = px(r.t), Y = py(Math.min(1, f(r.v))); if (first) { x.moveTo(X, Y); first = false; } else x.lineTo(X, Y); }
+    x.stroke();
+  }
+}
+
 function compare() {
   if (!capA || !capB) { $("cmpOut").textContent = "Save a BASELINE and an ACTION capture first (Sniff tab)."; return; }
   const a = summarise(capA), b = summarise(capB), out = [];
@@ -669,6 +817,7 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   document.querySelectorAll("nav button").forEach(x => x.classList.toggle("active", x === b));
   document.querySelectorAll("section").forEach(s => s.classList.toggle("active", s.id === "tab-" + b.dataset.tab));
   if (b.dataset.tab === "live") drawChart();
+  if (b.dataset.tab === "cat") drawCat();
 });
 $("btnConnect").onclick = () => connect(false);
 $("btnSim").onclick = () => connect(true);
@@ -677,6 +826,9 @@ $("btnDisconnect").onclick = disconnect;
 $("btnLive").onclick = toggleLive;
 $("btnCodes").onclick = readCodes;
 $("btnPedal").onclick = pedalTest;
+$("btnCat").onclick = toggleCat;
+$("btnCatCsv").onclick = () => download(`catalyst_${stamp()}.csv`,
+  ["t,pid,value", ...catRows.map(r => `${r.t},${({ "14": "o2_front", "15": "o2_rear", "0C": "rpm" })[r.p]},${r.v ?? ""}`)].join("\n"));
 $("btnInfo").onclick = readInfo;
 $("btnSniff").onclick = toggleSniff;
 function saveCap(which) {
